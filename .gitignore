@@ -1,0 +1,17 @@
+# Build artifacts
+build/
+bindings/swift/.build/
+bindings/swift/.swiftpm/
+bindings/flutter/.dart_tool/
+bindings/android/.gradle/
+bindings/android/build/
+bindings/android/.cxx/
+bindings/react-native/node_modules/
+
+# OS & editor files
+.DS_Store
+*.swp
+*.swo
+.idea/
+.vscode/
+*.iml

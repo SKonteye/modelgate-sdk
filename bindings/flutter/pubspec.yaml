@@ -1,0 +1,19 @@
+name: modelgate_sdk
+description: Cross-platform, runtime-agnostic local AI model licensing and usage-limit SDK for Flutter & Dart (FFI).
+version: 0.1.0
+environment:
+  sdk: ">=3.2.0 <4.0.0"
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        ffiPlugin: true
+      android:
+        ffiPlugin: true
+      macos:
+        ffiPlugin: true
+      linux:
+        ffiPlugin: true
+      windows:
+        ffiPlugin: true

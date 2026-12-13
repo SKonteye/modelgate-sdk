@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  core-and-ts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libsodium
+        run: sudo apt-get update && sudo apt-get install -y libsodium-dev cmake g++
+      - name: Build & test C++ core + CLI
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run React Native / TypeScript SDK tests
+        run: cd bindings/react-native && node --experimental-strip-types --test test/modelgate.test.ts
+      - name: Run End-to-End Demo
+        run: node --experimental-strip-types demo/run_demo.mjs
+
+  macos-swift:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install libsodium
+        run: brew install libsodium cmake
+      - name: Build C++ core
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+      - name: Test Swift SDK
+        run: cd bindings/swift && swift test

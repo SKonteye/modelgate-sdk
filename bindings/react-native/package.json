@@ -1,0 +1,23 @@
+{
+  "name": "@modelgate/react-native",
+  "version": "0.1.0",
+  "description": "Cross-platform, runtime-agnostic local AI model licensing and usage-limit SDK for React Native, Expo, and React.",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/useModelGate.ts"
+  },
+  "peerDependencies": {
+    "react": ">=18.0.0",
+    "react-native": ">=0.73.0"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true },
+    "react-native": { "optional": true }
+  },
+  "scripts": {
+    "test": "node --test test/modelgate.test.ts"
+  }
+}

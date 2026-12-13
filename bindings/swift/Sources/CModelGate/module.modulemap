@@ -1,0 +1,4 @@
+module CModelGate [system] {
+    header "shim.h"
+    export *
+}
