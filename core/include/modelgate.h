@@ -56,11 +56,27 @@ typedef struct mg_license_info_t {
     char tier[64];
     char device_hash[128];
     char features_csv[512];
+    char renewal_url[256];
     int64_t issued_at;
     int64_t expires_at;
     int64_t lease_expires_at;
     mg_limits_t limits;
 } mg_license_info_t;
+
+typedef enum mg_lifecycle_state_t {
+    MG_LIFECYCLE_NOT_LOADED = 0,
+    MG_LIFECYCLE_ACTIVE = 1,
+    MG_LIFECYCLE_EXPIRING_SOON = 2,
+    MG_LIFECYCLE_EXPIRED = 3,
+    MG_LIFECYCLE_CLOCK_ROLLBACK = 4
+} mg_lifecycle_state_t;
+
+typedef struct mg_license_status_t {
+    mg_lifecycle_state_t state;
+    int64_t seconds_remaining; /* 0 if expired; -1 if perpetual */
+    int32_t days_remaining;    /* 0 if expired; -1 if perpetual */
+    char renewal_url[256];
+} mg_license_status_t;
 
 typedef struct mg_inference_request_t {
     const char* prompt;
@@ -164,10 +180,14 @@ mg_gate_t* mg_gate_create(const mg_config_t* config, mg_status_t* out_status);
 void mg_gate_destroy(mg_gate_t* gate);
 
 mg_status_t mg_gate_set_license(mg_gate_t* gate, const char* license_token);
+mg_status_t mg_gate_renew_license(mg_gate_t* gate, const char* new_license_token);
 mg_status_t mg_gate_validate(mg_gate_t* gate, const char* required_feature);
 mg_status_t mg_gate_refresh_lease(mg_gate_t* gate);
 
 mg_status_t mg_gate_get_license_info(const mg_gate_t* gate, mg_license_info_t* out_info);
+mg_status_t mg_gate_get_status(mg_gate_t* gate,
+                               int32_t warning_window_days,
+                               mg_license_status_t* out_status);
 mg_status_t mg_gate_get_usage(const mg_gate_t* gate, mg_usage_t* out_usage);
 
 mg_status_t mg_gate_infer(mg_gate_t* gate,

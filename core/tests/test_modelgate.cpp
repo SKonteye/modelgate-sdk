@@ -449,6 +449,77 @@ int main() {
         mg_gate_destroy(gate);
     }
 
+    // 7. Configurable-period offline lifecycle (active -> expiring_soon -> expired -> renewLicense)
+    {
+        FakeClock clock;
+        FakeStore store;
+        MockInferenceEngine engine;
+        mg_config_t cfg{};
+        cfg.public_key_b64url = pub;
+        cfg.app_id = "com.acme.app";
+        cfg.model_id = "llama-3.2-3b";
+        cfg.state_mac_secret = "offline-secret";
+        cfg.state_store = {&store, FakeStore::read, FakeStore::write};
+        cfg.clock = {&clock, FakeClock::get};
+
+        mg_gate_t* gate = mg_gate_create(&cfg, nullptr);
+        const int64_t period_days = 90; // Configurable period (e.g., 90d, 180d, 365d)
+        std::ostringstream p1;
+        p1 << "{\"v\":1,\"lic_id\":\"lic-period\",\"app_id\":\"com.acme.app\","
+           << "\"model_id\":\"llama-3.2-3b\",\"tier\":\"pro\",\"features\":[\"chat\"],"
+           << "\"renewal_url\":\"https://acme.ai/renew?lic=lic-period\","
+           << "\"issued_at\":" << clock.now
+           << ",\"expires_at\":" << (clock.now + period_days * 86400) << "}";
+        char tok1[8192];
+        assert(mg_sign_token(p1.str().c_str(), sec, tok1, sizeof(tok1)) == MG_OK);
+        assert(mg_gate_set_license(gate, tok1) == MG_OK);
+
+        // Day 1: ACTIVE
+        mg_license_status_t st{};
+        assert(mg_gate_get_status(gate, 14, &st) == MG_OK);
+        assert(st.state == MG_LIFECYCLE_ACTIVE);
+        assert(st.days_remaining == 90);
+        assert(std::string(st.renewal_url) == "https://acme.ai/renew?lic=lic-period");
+
+        // Day 80 (10 days left, within 14-day warning window): EXPIRING_SOON, inference still works
+        clock.now += 80 * 86400;
+        assert(mg_gate_get_status(gate, 14, &st) == MG_OK);
+        assert(st.state == MG_LIFECYCLE_EXPIRING_SOON);
+        assert(st.days_remaining == 10);
+
+        mg_inference_cb_t cb{&engine, MockInferenceEngine::run};
+        mg_inference_request_t req{"hello", 5, 20, "chat"};
+        mg_inference_result_t res{};
+        assert(mg_gate_infer(gate, &req, &cb, &res) == MG_OK);
+        mg_inference_result_free(&res);
+
+        // Day 91: EXPIRED -> inference stops
+        clock.now += 11 * 86400;
+        assert(mg_gate_get_status(gate, 14, &st) == MG_OK);
+        assert(st.state == MG_LIFECYCLE_EXPIRED);
+        assert(st.days_remaining == 0);
+        assert(mg_gate_infer(gate, &req, &cb, &res) == MG_ERR_LICENSE_EXPIRED);
+
+        // Hot-swap renewLicense with a new 365-day token -> immediately ACTIVE again
+        std::ostringstream p2;
+        p2 << "{\"v\":1,\"lic_id\":\"lic-period\",\"app_id\":\"com.acme.app\","
+           << "\"model_id\":\"llama-3.2-3b\",\"tier\":\"pro\",\"features\":[\"chat\"],"
+           << "\"renewal_url\":\"https://acme.ai/renew?lic=lic-period\","
+           << "\"issued_at\":" << clock.now
+           << ",\"expires_at\":" << (clock.now + 365 * 86400) << "}";
+        char tok2[8192];
+        assert(mg_sign_token(p2.str().c_str(), sec, tok2, sizeof(tok2)) == MG_OK);
+        assert(mg_gate_renew_license(gate, tok2) == MG_OK);
+
+        assert(mg_gate_get_status(gate, 30, &st) == MG_OK);
+        assert(st.state == MG_LIFECYCLE_ACTIVE);
+        assert(st.days_remaining == 365);
+        assert(mg_gate_infer(gate, &req, &cb, &res) == MG_OK);
+        mg_inference_result_free(&res);
+
+        mg_gate_destroy(gate);
+    }
+
     std::cout << "All ModelGate C++ core tests passed!\n";
     return 0;
 }

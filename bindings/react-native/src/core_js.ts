@@ -3,7 +3,9 @@ import {
   type InferenceOutput,
   type InferenceRunner,
   type LicenseInfo,
+  LicenseLifecycleState,
   type LicenseStateStore,
+  type LicenseStatus,
   type ModelGateConfig,
   ModelGateError,
   ModelGateStatus,
@@ -75,6 +77,7 @@ interface PersistedState {
   tok: number;
   ts: number;
   iat: number;
+  exp: number;
   lexp: number;
 }
 
@@ -92,7 +95,7 @@ export class ModelGate {
   private deviceHash = "";
   private macSecret = "";
   private claims: LicenseInfo | null = null;
-  private state: PersistedState = { req: 0, tok: 0, ts: 0, iat: 0, lexp: 0 };
+  private state: PersistedState = { req: 0, tok: 0, ts: 0, iat: 0, exp: 0, lexp: 0 };
 
   constructor(config: ModelGateConfig) {
     this.config = config;
@@ -133,7 +136,7 @@ export class ModelGate {
 
   private async loadState(licId: string): Promise<PersistedState> {
     const raw = await this.store.read(`mg_state_${licId}`);
-    if (!raw) return { req: 0, tok: 0, ts: 0, iat: 0, lexp: 0 };
+    if (!raw) return { req: 0, tok: 0, ts: 0, iat: 0, exp: 0, lexp: 0 };
     const sep = raw.indexOf("|");
     if (sep <= 0) throw new ModelGateError(ModelGateStatus.STATE_TAMPERED);
     const mac = raw.slice(0, sep);
@@ -196,6 +199,7 @@ export class ModelGate {
       tier: parsed.tier ?? "standard",
       deviceHash: parsed.device_hash ?? "",
       features: Array.isArray(parsed.features) ? parsed.features : [],
+      renewalUrl: parsed.renewal_url ?? "",
       issuedAt: Number(parsed.issued_at ?? 0),
       expiresAt: Number(parsed.expires_at ?? 0),
       leaseExpiresAt: Number(parsed.lease_expires_at ?? 0),
@@ -208,19 +212,85 @@ export class ModelGate {
     };
 
     const loaded = await this.loadState(info.licenseId);
-    if (loaded.lexp === 0) {
+    const isFirst = loaded.iat === 0 && (loaded.exp ?? 0) === 0 && loaded.lexp === 0;
+    const newerLease = info.leaseExpiresAt > loaded.lexp && info.issuedAt >= loaded.iat;
+    const newerExpiry = info.expiresAt > (loaded.exp ?? 0) && info.issuedAt >= loaded.iat;
+
+    if (isFirst) {
       loaded.iat = info.issuedAt;
+      loaded.exp = info.expiresAt;
       loaded.lexp = info.leaseExpiresAt;
-    } else if (info.leaseExpiresAt > loaded.lexp && info.issuedAt >= loaded.iat) {
+    } else if (newerLease || newerExpiry) {
       loaded.req = 0;
       loaded.tok = 0;
       loaded.iat = info.issuedAt;
+      loaded.exp = info.expiresAt;
       loaded.lexp = info.leaseExpiresAt;
+    }
+    if (this.claims && this.state.ts > loaded.ts) {
+      loaded.ts = this.state.ts;
     }
 
     this.claims = info;
     this.state = loaded;
     await this.saveState(info.licenseId, loaded);
+  }
+
+  /** Hot-swaps a renewed license token (any configured period) without restarting the app. */
+  async renewLicense(newToken: string): Promise<void> {
+    await this.setLicense(newToken);
+    await this.validate();
+  }
+
+  async getLicenseStatus(warningWindowDays = 30): Promise<LicenseStatus> {
+    if (!this.claims) {
+      return {
+        state: LicenseLifecycleState.NOT_LOADED,
+        secondsRemaining: 0,
+        daysRemaining: 0,
+        renewalUrl: "",
+      };
+    }
+    const now = this.now();
+    if (this.state.ts > 0 && now + this.skewTolerance < this.state.ts) {
+      return {
+        state: LicenseLifecycleState.CLOCK_ROLLBACK,
+        secondsRemaining: 0,
+        daysRemaining: 0,
+        renewalUrl: this.claims.renewalUrl,
+      };
+    }
+    if (now > this.state.ts) {
+      this.state.ts = now;
+      await this.saveState(this.claims.licenseId, this.state);
+    }
+    if (this.claims.expiresAt <= 0) {
+      return {
+        state: LicenseLifecycleState.ACTIVE,
+        secondsRemaining: -1,
+        daysRemaining: -1,
+        renewalUrl: this.claims.renewalUrl,
+      };
+    }
+    const remaining = this.claims.expiresAt - now;
+    if (remaining <= 0) {
+      return {
+        state: LicenseLifecycleState.EXPIRED,
+        secondsRemaining: 0,
+        daysRemaining: 0,
+        renewalUrl: this.claims.renewalUrl,
+      };
+    }
+    const warnSec = (warningWindowDays > 0 ? warningWindowDays : 30) * 86400;
+    return {
+      state:
+        remaining <= warnSec
+          ? LicenseLifecycleState.EXPIRING_SOON
+          : LicenseLifecycleState.ACTIVE,
+      secondsRemaining: remaining,
+      daysRemaining: Math.ceil(remaining / 86400),
+      renewalUrl: this.claims.renewalUrl,
+    };
   }
 
   async refreshLease(): Promise<void> {

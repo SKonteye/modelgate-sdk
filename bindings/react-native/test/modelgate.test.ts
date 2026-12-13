@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   InMemoryStateStore,
+  LicenseLifecycleState,
   ModelGate,
   ModelGateError,
   ModelGateStatus,
@@ -136,4 +137,61 @@ test("1-call protectModel quickStart works out of the box", async () => {
     () => run("second"),
     (err: unknown) => err instanceof ModelGateError && err.status === ModelGateStatus.QUOTA_REQUESTS_EXCEEDED
   );
+});
+
+test("configurable period lifecycle: active -> expiring_soon -> expired -> renewLicense", async () => {
+  const { pub, sec } = generateKeysFromCppCli();
+  const baseNow = Math.floor(Date.now() / 1000);
+  let fakeNow = baseNow;
+
+  const token90d = issueTokenFromCppCli([
+    "--secret", sec,
+    "--lic-id", "lic_90d",
+    "--app-id", "*",
+    "--model-id", "*",
+    "--ttl-days", "90",
+    "--lease-hours", "0",
+    "--renewal-url", "https://acme.ai/renew",
+  ]);
+
+  const gate = new ModelGate({
+    publicKeyBase64Url: pub,
+    appId: "com.acme.app",
+    modelId: "model-x",
+    nowUnixSec: () => fakeNow,
+  });
+  await gate.setLicense(token90d);
+
+  // Day 1: active
+  let status = await gate.getLicenseStatus(14);
+  assert.equal(status.state, LicenseLifecycleState.ACTIVE);
+  assert.equal(status.renewalUrl, "https://acme.ai/renew");
+
+  // Day 80: expiring_soon (within 14-day warning window)
+  fakeNow = baseNow + 80 * 86400;
+  status = await gate.getLicenseStatus(14);
+  assert.equal(status.state, LicenseLifecycleState.EXPIRING_SOON);
+
+  // Day 91: expired -> infer stops
+  fakeNow = baseNow + 91 * 86400;
+  status = await gate.getLicenseStatus(14);
+  assert.equal(status.state, LicenseLifecycleState.EXPIRED);
+  await assert.rejects(
+    () => gate.infer("hi", fromChatCompletion(async (p) => p)),
+    (err: unknown) => err instanceof ModelGateError && err.status === ModelGateStatus.LICENSE_EXPIRED
+  );
+
+  // Renew with a 365-day license -> active immediately
+  const token365d = issueTokenFromCppCli([
+    "--secret", sec,
+    "--lic-id", "lic_90d",
+    "--app-id", "*",
+    "--model-id", "*",
+    "--ttl-days", "365",
+    "--lease-hours", "0",
+    "--renewal-url", "https://acme.ai/renew",
+  ]);
+  await gate.renewLicense(token365d);
+  status = await gate.getLicenseStatus(30);
+  assert.equal(status.state, LicenseLifecycleState.ACTIVE);
 });

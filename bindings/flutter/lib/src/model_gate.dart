@@ -71,6 +71,7 @@ class LicenseInfo {
   final String tier;
   final String deviceHash;
   final List<String> features;
+  final String renewalUrl;
   final int issuedAt;
   final int expiresAt;
   final int leaseExpiresAt;
@@ -83,10 +84,43 @@ class LicenseInfo {
     required this.tier,
     required this.deviceHash,
     required this.features,
+    this.renewalUrl = '',
     required this.issuedAt,
     required this.expiresAt,
     required this.leaseExpiresAt,
     required this.limits,
+  });
+}
+
+enum LicenseLifecycleState {
+  notLoaded(0),
+  active(1),
+  expiringSoon(2),
+  expired(3),
+  clockRollback(4);
+
+  final int code;
+  const LicenseLifecycleState(this.code);
+
+  static LicenseLifecycleState fromCode(int code) {
+    for (final s in values) {
+      if (s.code == code) return s;
+    }
+    return LicenseLifecycleState.notLoaded;
+  }
+}
+
+class LicenseStatus {
+  final LicenseLifecycleState state;
+  final int secondsRemaining;
+  final int daysRemaining;
+  final String renewalUrl;
+
+  const LicenseStatus({
+    required this.state,
+    required this.secondsRemaining,
+    required this.daysRemaining,
+    required this.renewalUrl,
   });
 }
 
@@ -301,6 +335,31 @@ class ModelGate {
     }
   }
 
+  /// Hot-swaps a renewed license token for any configured period without restarting the app.
+  void renewLicense(String newToken) {
+    final ptr = toCString(newToken);
+    try {
+      _check(_native.mgGateRenewLicense(_handle, ptr));
+    } finally {
+      freePtr(ptr);
+    }
+  }
+
+  LicenseStatus licenseStatus({int warningWindowDays = 30}) {
+    final st = allocZeroed(sizeOf<MgLicenseStatus>()).cast<MgLicenseStatus>();
+    try {
+      _check(_native.mgGateGetStatus(_handle, warningWindowDays, st));
+      return LicenseStatus(
+        state: LicenseLifecycleState.fromCode(st.ref.state),
+        secondsRemaining: st.ref.secondsRemaining,
+        daysRemaining: st.ref.daysRemaining,
+        renewalUrl: fromCArray(st.ref.renewalUrl, 256),
+      );
+    } finally {
+      freePtr(st);
+    }
+  }
+
   void validate({String? requiredFeature}) {
     final ptr = requiredFeature != null ? toCString(requiredFeature) : nullptr;
     try {
@@ -324,6 +383,7 @@ class ModelGate {
         tier: fromCArray(info.ref.tier, 64),
         deviceHash: fromCArray(info.ref.deviceHash, 128),
         features: csv.isEmpty ? const [] : csv.split(','),
+        renewalUrl: fromCArray(info.ref.renewalUrl, 256),
         issuedAt: info.ref.issuedAt,
         expiresAt: info.ref.expiresAt,
         leaseExpiresAt: info.ref.leaseExpiresAt,

@@ -93,6 +93,8 @@ final class MgLicenseInfo extends Struct {
   external Array<Uint8> deviceHash;
   @Array(512)
   external Array<Uint8> featuresCsv;
+  @Array(256)
+  external Array<Uint8> renewalUrl;
   @Int64()
   external int issuedAt;
   @Int64()
@@ -100,6 +102,17 @@ final class MgLicenseInfo extends Struct {
   @Int64()
   external int leaseExpiresAt;
   external MgLimits limits;
+}
+
+final class MgLicenseStatus extends Struct {
+  @Int32()
+  external int state;
+  @Int64()
+  external int secondsRemaining;
+  @Int32()
+  external int daysRemaining;
+  @Array(256)
+  external Array<Uint8> renewalUrl;
 }
 
 final class MgInferenceRequest extends Struct {
@@ -202,6 +215,20 @@ class ModelGateNative {
       .lookup<NativeFunction<Int32 Function(Pointer<Void>, Pointer<Uint8>)>>(
           'mg_gate_set_license')
       .asFunction();
+
+  late final int Function(Pointer<Void>, Pointer<Uint8>) mgGateRenewLicense = lib
+      .lookup<NativeFunction<Int32 Function(Pointer<Void>, Pointer<Uint8>)>>(
+          'mg_gate_renew_license')
+      .asFunction();
+
+  late final int Function(Pointer<Void>, int, Pointer<MgLicenseStatus>)
+      mgGateGetStatus = lib
+          .lookup<
+              NativeFunction<
+                  Int32 Function(
+                      Pointer<Void>, Int32, Pointer<MgLicenseStatus>)>>(
+              'mg_gate_get_status')
+          .asFunction();
 
   late final int Function(Pointer<Void>, Pointer<Uint8>) mgGateValidate = lib
       .lookup<NativeFunction<Int32 Function(Pointer<Void>, Pointer<Uint8>)>>(

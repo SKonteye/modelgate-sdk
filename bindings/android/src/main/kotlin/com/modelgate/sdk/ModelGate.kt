@@ -44,6 +44,28 @@ data class InferenceOutput(
     val outputTokens: Long
 )
 
+enum class LicenseLifecycleState(val code: Int) {
+    NOT_LOADED(0),
+    ACTIVE(1),
+    EXPIRING_SOON(2),
+    EXPIRED(3),
+    CLOCK_ROLLBACK(4);
+
+    companion object {
+        fun fromCode(code: Int): LicenseLifecycleState =
+            entries.firstOrNull { it.code == code } ?: NOT_LOADED
+    }
+}
+
+data class LicenseStatus(
+    val stateCode: Int,
+    val secondsRemaining: Long,
+    val daysRemaining: Int,
+    val renewalUrl: String
+) {
+    val state: LicenseLifecycleState get() = LicenseLifecycleState.fromCode(stateCode)
+}
+
 /** Plug in any local Android model runtime (llama.cpp JNI, LiteRT, ONNX Runtime, ExecuTorch). */
 interface InferenceEngine {
     fun run(prompt: String, maxOutputTokens: Long): InferenceOutput
@@ -101,6 +123,15 @@ class ModelGate(config: ModelGateConfig) : Closeable {
     fun setLicense(token: String) {
         checkStatus(nativeSetLicense(nativeHandle, token))
     }
+
+    /** Hot-swaps a renewed license token (e.g. a new 1-year license) without restarting the app. */
+    fun renewLicense(newToken: String) {
+        checkStatus(nativeRenewLicense(nativeHandle, newToken))
+    }
+
+    fun licenseStatus(warningWindowDays: Int = 30): LicenseStatus =
+        nativeGetStatus(nativeHandle, warningWindowDays)
+            ?: throw ModelGateException(ModelGateStatus.NOT_INITIALIZED)
 
     fun validate(requiredFeature: String? = null) {
         checkStatus(nativeValidate(nativeHandle, requiredFeature))
@@ -166,6 +197,8 @@ class ModelGate(config: ModelGateConfig) : Closeable {
 
     private external fun nativeDestroy(handle: Long)
     private external fun nativeSetLicense(handle: Long, token: String): Int
+    private external fun nativeRenewLicense(handle: Long, token: String): Int
+    private external fun nativeGetStatus(handle: Long, warningWindowDays: Int): LicenseStatus?
     private external fun nativeValidate(handle: Long, requiredFeature: String?): Int
     private external fun nativeRefreshLease(handle: Long): Int
     private external fun nativeInfer(

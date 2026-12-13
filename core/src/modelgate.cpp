@@ -4,6 +4,7 @@
 #include <sodium.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -94,6 +95,7 @@ struct LicenseClaims {
     std::string tier;
     std::vector<std::string> features;
     std::string model_key_b64url;
+    std::string renewal_url;
     int64_t issued_at = 0;
     int64_t expires_at = 0;
     int64_t lease_expires_at = 0;
@@ -104,9 +106,16 @@ struct PersistedState {
     uint64_t requests_used = 0;
     uint64_t total_tokens_used = 0;
     int64_t last_seen_timestamp = 0;
+    int64_t last_monotonic_sec = 0;
     int64_t active_issued_at = 0;
+    int64_t active_expires_at = 0;
     int64_t active_lease_expires_at = 0;
 };
+
+int64_t monotonic_uptime_sec() {
+    auto now = std::chrono::steady_clock::now().time_since_epoch();
+    return std::chrono::duration_cast<std::chrono::seconds>(now).count();
+}
 
 } // namespace
 
@@ -202,7 +211,9 @@ struct mg_gate_t {
         out_state.requests_used = root.get_uint("req");
         out_state.total_tokens_used = root.get_uint("tok");
         out_state.last_seen_timestamp = root.get_int("ts");
+        out_state.last_monotonic_sec = root.get_int("mono");
         out_state.active_issued_at = root.get_int("iat");
+        out_state.active_expires_at = root.get_int("exp");
         out_state.active_lease_expires_at = root.get_int("lexp");
         return MG_OK;
     }
@@ -212,7 +223,9 @@ struct mg_gate_t {
         oss << "{\"req\":" << st.requests_used
             << ",\"tok\":" << st.total_tokens_used
             << ",\"ts\":" << st.last_seen_timestamp
+            << ",\"mono\":" << st.last_monotonic_sec
             << ",\"iat\":" << st.active_issued_at
+            << ",\"exp\":" << st.active_expires_at
             << ",\"lexp\":" << st.active_lease_expires_at
             << "}";
         std::string payload = oss.str();
@@ -274,6 +287,7 @@ struct mg_gate_t {
         c.device_hash = root.get_string("device_hash");
         c.tier = root.get_string("tier", "standard");
         c.model_key_b64url = root.get_string("model_key");
+        c.renewal_url = root.get_string("renewal_url");
         c.issued_at = root.get_int("issued_at", 0);
         c.expires_at = root.get_int("expires_at", 0);
         c.lease_expires_at = root.get_int("lease_expires_at", 0);
@@ -321,17 +335,30 @@ struct mg_gate_t {
         st = load_state(new_claims.license_id, loaded);
         if (st != MG_OK) return st;
 
-        // If this is a newer lease window, reset per-lease usage counters while keeping
-        // last_seen_timestamp monotonic to prevent clock rollback attacks.
-        if (loaded.active_lease_expires_at == 0) {
+        // If this is a newer lease window OR a renewed license with a strictly newer expires_at,
+        // reset usage counters while keeping last_seen_timestamp monotonic.
+        bool is_first = (loaded.active_issued_at == 0 && loaded.active_expires_at == 0 &&
+                         loaded.active_lease_expires_at == 0);
+        bool newer_lease = (new_claims.lease_expires_at > loaded.active_lease_expires_at &&
+                            new_claims.issued_at >= loaded.active_issued_at);
+        bool newer_expiry = (new_claims.expires_at > loaded.active_expires_at &&
+                             new_claims.issued_at >= loaded.active_issued_at);
+
+        if (is_first) {
             loaded.active_issued_at = new_claims.issued_at;
+            loaded.active_expires_at = new_claims.expires_at;
             loaded.active_lease_expires_at = new_claims.lease_expires_at;
-        } else if (new_claims.lease_expires_at > loaded.active_lease_expires_at &&
-                   new_claims.issued_at >= loaded.active_issued_at) {
+        } else if (newer_lease || newer_expiry) {
             loaded.requests_used = 0;
             loaded.total_tokens_used = 0;
             loaded.active_issued_at = new_claims.issued_at;
+            loaded.active_expires_at = new_claims.expires_at;
             loaded.active_lease_expires_at = new_claims.lease_expires_at;
+        }
+
+        // Preserve wall-clock watermark across license ID changes (e.g. renewed with new lic_id)
+        if (has_license && state.last_seen_timestamp > loaded.last_seen_timestamp) {
+            loaded.last_seen_timestamp = state.last_seen_timestamp;
         }
 
         claims = std::move(new_claims);
@@ -393,18 +420,44 @@ struct mg_gate_t {
         return apply_license_locked(new_token);
     }
 
-    mg_status_t validate_locked(const char* required_feature) {
-        if (!has_license) return MG_ERR_NOT_INITIALIZED;
-
+    mg_status_t check_and_advance_clock_locked(int64_t& out_now) {
         int64_t now = now_unix();
+        out_now = now;
+
         if (state.last_seen_timestamp > 0 &&
             now + clock_skew_tolerance_sec < state.last_seen_timestamp) {
             return MG_ERR_CLOCK_ROLLBACK;
         }
+
+        // Offline monotonic uptime check (when using real system wall clock):
+        // If device hasn't rebooted (cur_mono >= last_mono), wall clock must have advanced
+        // by at least (elapsed_mono - skew_tolerance).
+        if (!clock.now_unix_sec) {
+            int64_t cur_mono = monotonic_uptime_sec();
+            if (state.last_seen_timestamp > 0 && state.last_monotonic_sec > 0 &&
+                cur_mono >= state.last_monotonic_sec) {
+                int64_t elapsed_mono = cur_mono - state.last_monotonic_sec;
+                int64_t expected_min_now = state.last_seen_timestamp + elapsed_mono;
+                if (now + clock_skew_tolerance_sec < expected_min_now) {
+                    return MG_ERR_CLOCK_ROLLBACK;
+                }
+            }
+            state.last_monotonic_sec = cur_mono;
+        }
+
         if (now > state.last_seen_timestamp) {
             state.last_seen_timestamp = now;
             save_state(claims.license_id, state);
         }
+        return MG_OK;
+    }
+
+    mg_status_t validate_locked(const char* required_feature) {
+        if (!has_license) return MG_ERR_NOT_INITIALIZED;
+
+        int64_t now = 0;
+        mg_status_t clk_st = check_and_advance_clock_locked(now);
+        if (clk_st != MG_OK) return clk_st;
 
         if (claims.expires_at > 0 && now > claims.expires_at) {
             return MG_ERR_LICENSE_EXPIRED;
@@ -543,6 +596,14 @@ mg_status_t mg_gate_set_license(mg_gate_t* gate, const char* license_token) {
     return gate->apply_license_locked(license_token);
 }
 
+mg_status_t mg_gate_renew_license(mg_gate_t* gate, const char* new_license_token) {
+    if (!gate || !new_license_token) return MG_ERR_INVALID_ARG;
+    std::lock_guard<std::mutex> lock(gate->mu);
+    mg_status_t st = gate->apply_license_locked(new_license_token);
+    if (st != MG_OK) return st;
+    return gate->validate_locked(nullptr);
+}
+
 mg_status_t mg_gate_validate(mg_gate_t* gate, const char* required_feature) {
     if (!gate) return MG_ERR_INVALID_ARG;
     std::lock_guard<std::mutex> lock(gate->mu);
@@ -574,11 +635,57 @@ mg_status_t mg_gate_get_license_info(const mg_gate_t* gate, mg_license_info_t* o
         csv += gate->claims.features[i];
     }
     copy_str(out_info->features_csv, sizeof(out_info->features_csv), csv);
+    copy_str(out_info->renewal_url, sizeof(out_info->renewal_url), gate->claims.renewal_url);
 
     out_info->issued_at = gate->claims.issued_at;
     out_info->expires_at = gate->claims.expires_at;
     out_info->lease_expires_at = gate->claims.lease_expires_at;
     out_info->limits = gate->claims.limits;
+    return MG_OK;
+}
+
+mg_status_t mg_gate_get_status(mg_gate_t* gate,
+                               int32_t warning_window_days,
+                               mg_license_status_t* out_status) {
+    if (!gate || !out_status) return MG_ERR_INVALID_ARG;
+    std::memset(out_status, 0, sizeof(*out_status));
+
+    std::lock_guard<std::mutex> lock(gate->mu);
+    if (!gate->has_license) {
+        out_status->state = MG_LIFECYCLE_NOT_LOADED;
+        return MG_OK;
+    }
+
+    copy_str(out_status->renewal_url, sizeof(out_status->renewal_url), gate->claims.renewal_url);
+
+    int64_t now = 0;
+    if (gate->check_and_advance_clock_locked(now) == MG_ERR_CLOCK_ROLLBACK) {
+        out_status->state = MG_LIFECYCLE_CLOCK_ROLLBACK;
+        out_status->seconds_remaining = 0;
+        out_status->days_remaining = 0;
+        return MG_OK;
+    }
+
+    if (gate->claims.expires_at <= 0) {
+        out_status->state = MG_LIFECYCLE_ACTIVE;
+        out_status->seconds_remaining = -1;
+        out_status->days_remaining = -1;
+        return MG_OK;
+    }
+
+    int64_t remaining = gate->claims.expires_at - now;
+    if (remaining <= 0) {
+        out_status->state = MG_LIFECYCLE_EXPIRED;
+        out_status->seconds_remaining = 0;
+        out_status->days_remaining = 0;
+        return MG_OK;
+    }
+
+    int32_t warn_days = warning_window_days > 0 ? warning_window_days : 30;
+    int64_t warn_sec = static_cast<int64_t>(warn_days) * 86400;
+    out_status->seconds_remaining = remaining;
+    out_status->days_remaining = static_cast<int32_t>((remaining + 86399) / 86400);
+    out_status->state = (remaining <= warn_sec) ? MG_LIFECYCLE_EXPIRING_SOON : MG_LIFECYCLE_ACTIVE;
     return MG_OK;
 }
 

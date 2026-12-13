@@ -302,6 +302,35 @@ JNIEXPORT jint JNICALL Java_com_modelgate_sdk_ModelGate_nativeSetLicense(
     return static_cast<jint>(mg_gate_set_license(wrapper->gate, token.c_str()));
 }
 
+JNIEXPORT jint JNICALL Java_com_modelgate_sdk_ModelGate_nativeRenewLicense(
+    JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jtoken) {
+    auto* wrapper = reinterpret_cast<GateHandleWrapper*>(handle);
+    if (!wrapper) return MG_ERR_NOT_INITIALIZED;
+    std::string token = to_std_string(env, jtoken);
+    return static_cast<jint>(mg_gate_renew_license(wrapper->gate, token.c_str()));
+}
+
+JNIEXPORT jobject JNICALL Java_com_modelgate_sdk_ModelGate_nativeGetStatus(
+    JNIEnv* env, jobject /*thiz*/, jlong handle, jint warning_window_days) {
+    auto* wrapper = reinterpret_cast<GateHandleWrapper*>(handle);
+    if (!wrapper) return nullptr;
+    mg_license_status_t st{};
+    if (mg_gate_get_status(wrapper->gate, static_cast<int32_t>(warning_window_days), &st) != MG_OK) {
+        return nullptr;
+    }
+    jclass cls = env->FindClass("com/modelgate/sdk/LicenseStatus");
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(IJILjava/lang/String;)V");
+    jstring jurl = env->NewStringUTF(st.renewal_url);
+    jobject obj = env->NewObject(cls, ctor,
+                                 static_cast<jint>(st.state),
+                                 static_cast<jlong>(st.seconds_remaining),
+                                 static_cast<jint>(st.days_remaining),
+                                 jurl);
+    env->DeleteLocalRef(jurl);
+    env->DeleteLocalRef(cls);
+    return obj;
+}
+
 JNIEXPORT jint JNICALL Java_com_modelgate_sdk_ModelGate_nativeValidate(
     JNIEnv* env, jobject /*thiz*/, jlong handle, jstring jfeature) {
     auto* wrapper = reinterpret_cast<GateHandleWrapper*>(handle);

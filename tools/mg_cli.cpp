@@ -19,8 +19,8 @@ void print_usage() {
               << "  mg-cli hash-device <raw-device-id>\n"
               << "  mg-cli issue --secret <sk_b64> --lic-id <id> --app-id <app> --model-id <model>\n"
               << "               [--tier pro] [--device-id <raw_id>] [--features chat,vision]\n"
-              << "               [--model-key <model_key_b64>]\n"
-              << "               [--ttl-days 30] [--lease-hours 24]\n"
+              << "               [--model-key <model_key_b64>] [--renewal-url <https://...>]\n"
+              << "               [--ttl-days 365] [--lease-hours 0]\n"
               << "               [--max-requests 100] [--max-input-tokens 4096]\n"
               << "               [--max-output-tokens 1024] [--max-total-tokens 100000]\n"
               << "  mg-cli verify --pub <pk_b64> --app-id <app> --model-id <model>\n"
@@ -104,9 +104,9 @@ int main(int argc, char** argv) {
 
     if (cmd == "issue") {
         std::string secret, lic_id = "lic_001", app_id = "*", model_id = "*", tier = "pro";
-        std::string raw_device_id, features_csv = "chat", model_key;
-        int64_t ttl_days = 30;
-        int64_t lease_hours = 24;
+        std::string raw_device_id, features_csv = "chat", model_key, renewal_url;
+        int64_t ttl_days = 365;
+        int64_t lease_hours = 0;
         uint64_t max_req = 0, max_in = 0, max_out = 0, max_tot = 0;
 
         for (int i = 2; i + 1 < argc; i += 2) {
@@ -120,6 +120,7 @@ int main(int argc, char** argv) {
             else if (k == "--device-id") raw_device_id = v;
             else if (k == "--features") features_csv = v;
             else if (k == "--model-key") model_key = v;
+            else if (k == "--renewal-url") renewal_url = v;
             else if (k == "--ttl-days") ttl_days = std::stoll(v);
             else if (k == "--lease-hours") lease_hours = std::stoll(v);
             else if (k == "--max-requests") max_req = std::stoull(v);
@@ -167,6 +168,9 @@ int main(int argc, char** argv) {
                 << "\"features\":" << feats_json.str() << ",";
         if (!model_key.empty()) {
             payload << "\"model_key\":" << json_escape(model_key) << ",";
+        }
+        if (!renewal_url.empty()) {
+            payload << "\"renewal_url\":" << json_escape(renewal_url) << ",";
         }
         payload << "\"issued_at\":" << now << ","
                 << "\"expires_at\":" << exp << ","

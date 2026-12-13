@@ -113,7 +113,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readJson(req);
       const now = Math.floor(Date.now() / 1000);
       const licId = body.lic_id || `lic_${crypto.randomBytes(6).toString("hex")}`;
-      const ttlDays = Number(body.ttl_days ?? 30);
+      const periodSeconds =
+        body.period_seconds != null
+          ? Number(body.period_seconds)
+          : Number(body.period_days ?? body.ttl_days ?? 30) * 86400;
       const leaseHours = Number(body.lease_hours ?? 24);
 
       const record = {
@@ -125,8 +128,9 @@ const server = http.createServer(async (req, res) => {
         tier: body.tier || "pro",
         features: Array.isArray(body.features) ? body.features : ["chat"],
         ...(body.model_key ? { model_key: body.model_key } : {}),
+        ...(body.renewal_url ? { renewal_url: body.renewal_url } : {}),
         issued_at: now,
-        expires_at: ttlDays > 0 ? now + ttlDays * 86400 : 0,
+        expires_at: periodSeconds > 0 ? now + periodSeconds : 0,
         lease_expires_at: leaseHours > 0 ? now + leaseHours * 3600 : 0,
         lease_hours: leaseHours,
         require_attestation: Boolean(body.require_attestation ?? REQUIRE_ATTESTATION),

@@ -51,10 +51,29 @@ export interface LicenseInfo {
   tier: string;
   deviceHash: string;
   features: string[];
+  renewalUrl: string;
   issuedAt: number;
   expiresAt: number;
   leaseExpiresAt: number;
   limits: LicenseLimits;
+}
+
+export const LicenseLifecycleState = {
+  NOT_LOADED: "not_loaded",
+  ACTIVE: "active",
+  EXPIRING_SOON: "expiring_soon",
+  EXPIRED: "expired",
+  CLOCK_ROLLBACK: "clock_rollback",
+} as const;
+
+export type LicenseLifecycleState =
+  (typeof LicenseLifecycleState)[keyof typeof LicenseLifecycleState];
+
+export interface LicenseStatus {
+  state: LicenseLifecycleState;
+  secondsRemaining: number;
+  daysRemaining: number;
+  renewalUrl: string;
 }
 
 export interface UsageSnapshot {

@@ -5,6 +5,7 @@ import type {
   InferenceOutput,
   InferenceRunner,
   LicenseInfo,
+  LicenseStatus,
   ModelGateConfig,
   UsageSnapshot,
 } from "./types.ts";
@@ -12,23 +13,28 @@ import type {
 export interface UseModelGateResult {
   isReady: boolean;
   licenseInfo: LicenseInfo | null;
+  licenseStatus: LicenseStatus | null;
   usage: UsageSnapshot | null;
   error: Error | null;
   infer: (prompt: string, options?: InferenceOptions) => Promise<InferenceOutput>;
   refreshLease: () => Promise<void>;
+  renewLicense: (newToken: string) => Promise<void>;
 }
 
 /**
- * React & React Native hook that manages license activation, usage state, and guarded inference.
+ * React & React Native hook that manages license activation, configurable-period lifecycle status,
+ * usage state, renewal hot-swap, and guarded inference.
  */
 export function useModelGate(
   config: ModelGateConfig,
   licenseToken: string | null,
-  runner: InferenceRunner
+  runner: InferenceRunner,
+  warningWindowDays = 30
 ): UseModelGateResult {
   const gateRef = useRef<ModelGate | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [licenseInfo, setLicenseInfo] = useState<LicenseInfo | null>(null);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
   const [usage, setUsage] = useState<UsageSnapshot | null>(null);
   const [error, setError] = useState<Error | null>(null);
 
@@ -45,6 +51,8 @@ export function useModelGate(
     (async () => {
       try {
         await gate.setLicense(licenseToken);
+        const st = await gate.getLicenseStatus(warningWindowDays);
+        if (!cancelled) setLicenseStatus(st);
         await gate.validate();
         if (!cancelled) {
           setLicenseInfo(gate.getLicenseInfo());
@@ -63,7 +71,7 @@ export function useModelGate(
     return () => {
       cancelled = true;
     };
-  }, [config.publicKeyBase64Url, config.appId, config.modelId, licenseToken]);
+  }, [config.publicKeyBase64Url, config.appId, config.modelId, licenseToken, warningWindowDays]);
 
   const infer = useCallback(
     async (prompt: string, options?: InferenceOptions) => {
@@ -81,8 +89,32 @@ export function useModelGate(
     if (!gate) throw new Error("ModelGate is not initialized");
     await gate.refreshLease();
     setLicenseInfo(gate.getLicenseInfo());
+    setLicenseStatus(await gate.getLicenseStatus(warningWindowDays));
     setUsage(gate.getUsage());
-  }, []);
+  }, [warningWindowDays]);
 
-  return { isReady, licenseInfo, usage, error, infer, refreshLease };
+  const renewLicense = useCallback(
+    async (newToken: string) => {
+      const gate = gateRef.current;
+      if (!gate) throw new Error("ModelGate is not initialized");
+      await gate.renewLicense(newToken);
+      setLicenseInfo(gate.getLicenseInfo());
+      setLicenseStatus(await gate.getLicenseStatus(warningWindowDays));
+      setUsage(gate.getUsage());
+      setError(null);
+      setIsReady(true);
+    },
+    [warningWindowDays]
+  );
+
+  return {
+    isReady,
+    licenseInfo,
+    licenseStatus,
+    usage,
+    error,
+    infer,
+    refreshLease,
+    renewLicense,
+  };
 }

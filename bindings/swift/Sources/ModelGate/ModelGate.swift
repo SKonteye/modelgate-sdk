@@ -73,10 +73,36 @@ public struct LicenseInfo: Equatable {
     public let tier: String
     public let deviceHash: String
     public let features: [String]
+    public let renewalUrl: String
     public let issuedAt: Int64
     public let expiresAt: Int64
     public let leaseExpiresAt: Int64
     public let limits: LicenseLimits
+}
+
+public enum LicenseLifecycleState: Equatable {
+    case notLoaded
+    case active
+    case expiringSoon
+    case expired
+    case clockRollback
+
+    init(raw: mg_lifecycle_state_t) {
+        switch raw {
+        case MG_LIFECYCLE_ACTIVE: self = .active
+        case MG_LIFECYCLE_EXPIRING_SOON: self = .expiringSoon
+        case MG_LIFECYCLE_EXPIRED: self = .expired
+        case MG_LIFECYCLE_CLOCK_ROLLBACK: self = .clockRollback
+        default: self = .notLoaded
+        }
+    }
+}
+
+public struct LicenseStatus: Equatable {
+    public let state: LicenseLifecycleState
+    public let secondsRemaining: Int64
+    public let daysRemaining: Int32
+    public let renewalUrl: String
 }
 
 public struct UsageSnapshot: Equatable {
@@ -389,6 +415,30 @@ public final class ModelGate {
         if st != MG_OK { throw ModelGateError(status: st) }
     }
 
+    /// Hot-swaps a renewed license token (e.g. a new 1-year license) without restarting the app.
+    public func renewLicense(_ newToken: String) throws {
+        let st = newToken.withCString { mg_gate_renew_license(handle, $0) }
+        if st != MG_OK { throw ModelGateError(status: st) }
+    }
+
+    /// Returns current lifecycle state (`active`, `expiringSoon`, `expired`, `clockRollback`) and `renewalUrl`.
+    public func licenseStatus(warningWindowDays: Int32 = 30) throws -> LicenseStatus {
+        var raw = mg_license_status_t()
+        let st = mg_gate_get_status(handle, warningWindowDays, &raw)
+        if st != MG_OK { throw ModelGateError(status: st) }
+        let url = withUnsafePointer(to: raw.renewal_url) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout.size(ofValue: raw.renewal_url)) {
+                String(cString: $0)
+            }
+        }
+        return LicenseStatus(
+            state: LicenseLifecycleState(raw: raw.state),
+            secondsRemaining: raw.seconds_remaining,
+            daysRemaining: raw.days_remaining,
+            renewalUrl: url
+        )
+    }
+
     public func validate(requiredFeature: String? = nil) throws {
         let st: mg_status_t
         if let feat = requiredFeature {
@@ -426,6 +476,7 @@ public final class ModelGate {
             tier: cTupleToString(raw.tier),
             deviceHash: cTupleToString(raw.device_hash),
             features: features,
+            renewalUrl: cTupleToString(raw.renewal_url),
             issuedAt: raw.issued_at,
             expiresAt: raw.expires_at,
             leaseExpiresAt: raw.lease_expires_at,
